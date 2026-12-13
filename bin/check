@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Full verification for EW Clock (native SwiftUI, iOS/iPadOS + macOS). Run before every push.
+#   Dev-1:          bash -n on every shell script
+#   nomac Mac:      script/test.sh (xcodegen, unit tests, iOS Simulator + macOS builds) via bin/mac
+# bin/mac starts a Mac for the run and always stops it afterwards (see bin/mac).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ -n "${BIN_MAC_SESSION:-}" ]] || exec bin/mac session -- bin/check "$@"
+
+echo "==> bash -n (shell scripts)"
+for f in bin/check bin/dev bin/deploy bin/merge bin/mac .githooks/pre-push script/*.sh; do bash -n "$f"; done
+node --check bin/lib/asc.mjs
+
+echo "==> script/test.sh on the nomac Mac"
+bin/mac run -- './script/test.sh 2>&1 | xcbeautify --quiet'
+
+echo "==> bin/check passed"
+# Stamp the checked commit so .githooks/pre-push can allow the push without rerunning the checks.
+if [[ -z "$(git status --porcelain)" ]]; then
+    git rev-parse HEAD > "$(git rev-parse --git-dir)/check-passed"
+    echo "==> stamped $(git rev-parse --short HEAD) as checked"
+else
+    rm -f "$(git rev-parse --git-dir)/check-passed"
+    echo "==> working tree is not clean; not stamped (commit, then run ./bin/check again before git push)"
+fi

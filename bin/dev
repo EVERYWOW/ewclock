@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# EW Clock is a native SwiftUI app (iOS/iPadOS + macOS) without a dev server, so there is nothing to serve on Dev-1.
+# Build and test on a nomac Mac instead:
+#   bin/check                                   full verification (xcodegen, unit tests, iOS + macOS builds)
+#   bin/mac run -- ./script/test.sh             the same tests, unstamped
+#   bin/mac run -- 'xcodegen generate' && bin/mac pull EWClock.xcodeproj .
+#                                               regenerate the committed Xcode project after editing project.yml
+#   nomac desktop (from ~/.local/share/nomac/ew-clock while a bin/mac session runs) shows the Mac's screen.
+set -euo pipefail
+sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'

@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Internal TestFlight release of EW Clock (iOS/iPadOS + macOS) from Dev-1, built on a nomac Mac. No local Mac needed.
+# Usage: bin/deploy [--dry-run] [--if-older-than-days N] [--detach]
+#   --dry-run               check Git, secrets, nomac and App Store Connect, print the next build number; starts no Mac, changes nothing
+#   --if-older-than-days N  skip (RESULT: SKIPPED) while the newest App Store Connect build is younger than N days (weekly schedule)
+#   --detach                run in the background (setsid) and log to build/release-logs/scheduled.out; for agent runners
+# Steps: next build = max(App Store Connect, project.yml) + 1 -> release worktree of origin/main (~/projects/apps/.release/ew-clock-release)
+#   -> one nomac Mac session (always stopped afterwards): xcodegen, commit "Release TestFlight build N", bin/check,
+#      script/archive.sh, upload iOS + macOS (App Store Connect API key, cloud-managed signing)
+#   -> on Dev-1: wait until both builds are VALID in App Store Connect -> push the bump commit to main.
+# The last line is RESULT: RELEASED, SKIPPED, FAILED or DRY-RUN.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.local/bin:$PATH"
+APP_ID=6791122125
+SECRETS=ASC_KEY_ID,ASC_ISSUER_ID,ASC_API_KEY_P8
+
+# ---- internal: the Mac part, run by bin/mac session inside the release worktree ----
+if [[ "${1:-}" == --mac-stage ]]; then
+    BUILD="$2"
+    sed -i -E "s/^( *CURRENT_PROJECT_VERSION: *)[0-9]+ *$/\1$BUILD/" project.yml
+    bin/mac run -- 'xcodegen generate --quiet'
+    bin/mac pull EWClock.xcodeproj/project.pbxproj .
+    git add project.yml EWClock.xcodeproj/project.pbxproj
+    git commit --quiet -m "Release TestFlight build $BUILD"
+    ./bin/check
+    bin/mac run --secrets "$SECRETS" -- './script/archive.sh 2>&1 | xcbeautify --quiet'
+    for platform in ios:IOS macos:MAC_OS; do
+        for attempt in 1 2 3; do
+            if [[ "$(bin/lib/asc.mjs states "$APP_ID" "$BUILD" || true)" == *"${platform#*:}="* ]]; then break; fi
+            echo "==> upload ${platform%%:*} (attempt $attempt)"
+            bin/mac run --secrets "$SECRETS" -- "./script/upload_testflight.sh ${platform%%:*} 2>&1 | tail -15" && break
+            (( attempt < 3 )) || { echo "ERROR: uploading ${platform%%:*} build $BUILD failed 3 times" >&2; exit 1; }
+            sleep 120
+        done
+    done
+    exit 0
+fi
+
+DRY_RUN=0 MIN_AGE="" DETACH=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run) DRY_RUN=1 ;;
+        --if-older-than-days) MIN_AGE="${2:?missing day count}"; shift ;;
+        --detach) DETACH=1 ;;
+        *) echo "Usage: bin/deploy [--dry-run] [--if-older-than-days N] [--detach]" >&2; exit 2 ;;
+    esac
+    shift
+done
+if [[ "$DETACH" == 1 ]]; then
+    mkdir -p build/release-logs
+    args=(); [[ "$DRY_RUN" == 1 ]] && args+=(--dry-run); [[ -n "$MIN_AGE" ]] && args+=(--if-older-than-days "$MIN_AGE")
+    setsid nohup bin/deploy "${args[@]}" > build/release-logs/scheduled.out 2>&1 < /dev/null &
+    echo "Started (pid $!); follow with: tail -f $PWD/build/release-logs/scheduled.out (last line RESULT: ...)"
+    exit 0
+fi
+
+ROOT="$PWD"
+WT="$HOME/projects/apps/.release/ew-clock-release"
+fail() { echo "ERROR: $*" >&2; echo "RESULT: FAILED"; exit 1; }
+cleanup() { git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || true; }
+
+echo "==> 1. Git"
+git fetch --quiet origin main || fail "git fetch failed"
+[[ "$(git branch --show-current)" == main && -z "$(git status --porcelain)" ]] \
+    || echo "note: this checkout is not a clean main; the release builds origin/main regardless"
+
+echo "==> 2. Secrets and nomac"
+for f in asc.env "AuthKey_$(sed -n 's/^ASC_KEY_ID=//p' ~/.config/agent-secrets/apple/asc.env).p8"; do
+    [[ -r "$HOME/.config/agent-secrets/apple/$f" ]] || fail "missing ~/.config/agent-secrets/apple/$f"
+done
+nomac whoami </dev/null | sed -n 's/^Mac credit: */    nomac credit: /p'
+listed="$(nomac secrets </dev/null)"
+for s in ${SECRETS//,/ }; do [[ "$listed" == *"$s "* ]] || fail "nomac secret $s is missing (see ~/.config/agent-secrets/README.md)"; done
+
+echo "==> 3. App Store Connect"
+read -r ASC_MAX NEWEST < <(bin/lib/asc.mjs latest "$APP_ID") || fail "could not read builds from App Store Connect"
+AGE=$(( ($(date +%s) - NEWEST) / 86400 ))
+echo "    highest build $ASC_MAX, newest upload $(date -d "@$NEWEST" '+%Y-%m-%d %H:%M') ($AGE days ago)"
+if [[ -n "$MIN_AGE" ]] && (( AGE < MIN_AGE )); then
+    echo "Newest build is $AGE days old; the next release is due after $MIN_AGE days."
+    echo "RESULT: SKIPPED"; exit 0
+fi
+REPO_BUILD="$(git show origin/main:project.yml | sed -nE 's/^ *CURRENT_PROJECT_VERSION: *([0-9]+) *$/\1/p')"
+VERSION="$(git show origin/main:project.yml | sed -nE 's/^ *MARKETING_VERSION: *"?([0-9.]+)"? *$/\1/p' | head -1)"
+BUILD=$(( (ASC_MAX > REPO_BUILD ? ASC_MAX : REPO_BUILD) + 1 ))
+echo "    next: version $VERSION build $BUILD from origin/main $(git rev-parse --short origin/main)"
+
+if [[ "$DRY_RUN" == 1 ]]; then
+    echo "Dry run: would build, upload and publish version $VERSION build $BUILD to EVERYWOW Internal; nothing changed, no Mac started."
+    echo "RESULT: DRY-RUN"; exit 0
+fi
+
+echo "==> 4. Release worktree"
+cleanup; git worktree prune
+mkdir -p "$(dirname "$WT")"
+git worktree add --quiet --detach "$WT" origin/main || fail "could not create $WT"
+trap cleanup EXIT
+
+echo "==> 5. Build, check and upload on a nomac Mac"
+(cd "$WT" && bin/mac session -- bin/deploy --mac-stage "$BUILD") || fail "Mac stage failed (the Mac has been stopped)"
+
+echo "==> 6. Waiting for App Store Connect processing (Dev-1, no Mac)"
+bin/lib/asc.mjs wait "$APP_ID" "$BUILD" IOS,MAC_OS 3600 || fail "build $BUILD was uploaded but did not finish processing"
+
+echo "==> 7. Pushing the build-number commit"
+git -C "$WT" push --quiet origin HEAD:main || fail "build $BUILD is on TestFlight, but pushing the bump commit failed (main moved?); bump CURRENT_PROJECT_VERSION to $BUILD on a branch and bin/merge it"
+if [[ "$(git branch --show-current)" == main && -z "$(git status --porcelain)" ]]; then git pull --quiet --ff-only origin main || true; fi
+echo "Released EW Clock $VERSION build $BUILD (iOS/iPadOS + macOS) to EVERYWOW Internal."
+echo "RESULT: RELEASED"
