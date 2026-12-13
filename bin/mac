@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Runs Xcode/Swift work for this repository on a nomac cloud Mac, from Dev-1 (no local Mac needed).
+# Identical in every ~/projects/apps repository; see AGENTS.md "Mac builds (nomac)".
+#
+# Usage:
+#   bin/mac run [--secrets NAME,...] -- <shell command>
+#       Ships this checkout (tracked + untracked, non-ignored files; no .git, no secrets) to
+#       ~/drive/work/<checkout> on the Mac, makes it a throwaway one-commit git repo there,
+#       installs the named on-request nomac secrets and runs <shell command> in it with bash -l.
+#       Exit code and output are the command's.
+#   bin/mac session -- <command>
+#       Starts the Mac, runs <command> on Dev-1 (which may call bin/mac run several times on the
+#       same warm Mac) and stops the Mac afterwards. bin/check and bin/deploy use this.
+#   bin/mac pull <path-on-mac> <local-dir>   copy a file or folder (relative to the checkout on the Mac)
+#   bin/mac status | stop                   show / stop this project's Mac
+#
+# Lifecycle guarantees (no Mac is ever left running):
+#   - Whoever starts a Mac owns it: bin/mac run outside a session, and bin/mac session, stop the
+#     Mac on EXIT, INT, TERM and HUP - after success, failure or interruption.
+#   - One Mac per project (nomac folder ~/.local/share/nomac/<project>), serialized by a flock, with
+#     its own nomac drive "apps-<project>" so build caches survive between Macs.
+#   - Server-side limits stop the Mac even if Dev-1 is killed or offline:
+#     --idle-timeout 300 (5 min without activity), --max-duration and --max-cost below.
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+
+MAC_IDLE_TIMEOUT="${MAC_IDLE_TIMEOUT:-300}"
+MAC_MAX_DURATION="${MAC_MAX_DURATION:-7200}"
+MAC_MAX_COST="${MAC_MAX_COST:-3}"
+
+die() { echo "mac: $*" >&2; exit 1; }
+command -v nomac >/dev/null || die "nomac CLI not found (expected in ~/.local/bin)"
+
+top="$(git rev-parse --show-toplevel)"
+project="$(basename "$(dirname "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)")")"
+checkout="$(basename "$top")"
+home_dir="$HOME/.local/share/nomac/$project"
+mkdir -p "$home_dir"
+remote_dir="drive/work/$checkout"
+orig_pwd="$PWD"
+cd "$home_dir"   # nomac ties a Mac to the folder it is called from
+
+nm() { nomac "$@"; }
+
+# Runs a command in the background and waits, so INT/TERM/HUP are handled at once (bash defers
+# traps until a foreground child exits); the EXIT trap kills it.
+run_bg() { "$@" <&0 & wait $!; }
+kill_children() { local p; for p in $(jobs -p); do pkill -TERM -P "$p" 2>/dev/null || true; kill -TERM "$p" 2>/dev/null || true; done; }
+mac_state() { nm status </dev/null 2>/dev/null | sed -n 's/^ses_[^:]*: //p' | head -1; }
+
+start_mac() {
+    if [[ "$(mac_state)" == ready ]]; then
+        echo "==> mac: reusing this project's running Mac" >&2
+        return 0
+    fi
+    echo "==> mac: starting a nomac Mac for $project (idle-timeout ${MAC_IDLE_TIMEOUT}s, max ${MAC_MAX_DURATION}s, max \$${MAC_MAX_COST})" >&2
+    nm start --drive "apps-$project" --idle-timeout "$MAC_IDLE_TIMEOUT" \
+        --max-duration "$MAC_MAX_DURATION" --max-cost "$MAC_MAX_COST" </dev/null 2>&1 \
+        | grep -E 'ready|^Mac:|waiting|rror' >&2 || true
+    [[ "$(mac_state)" == ready ]] || die "the Mac did not become ready"
+}
+
+stop_mac() {
+    local state
+    state="$(mac_state)"
+    if [[ -n "$state" && "$state" != stopped ]]; then
+        echo "==> mac: stopping the Mac ($state)" >&2
+        nm stop </dev/null 2>&1 | grep -E '^Cost' >&2 || true
+    fi
+}
+
+# Takes the per-project lock, starts the Mac and makes sure it is stopped whatever happens.
+own_session() {
+    exec 8>"$home_dir/session.lock"
+    flock -n 8 || { echo "==> mac: another bin/mac session of $project is running; waiting" >&2; flock 8; }
+    trap 'status=$?; trap - EXIT INT TERM HUP; kill_children; stop_mac; exit $status' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    start_mac
+    export BIN_MAC_SESSION="$project"
+}
+
+ship() {
+    local sha
+    sha="$(git -C "$top" rev-parse HEAD)"
+    [[ -z "$(git -C "$top" status --porcelain)" ]] || sha="$sha-dirty"
+    echo "==> mac: shipping $checkout ($sha) to ~/$remote_dir" >&2
+    (cd "$top" && git ls-files -z -co --exclude-standard | tar --null -T - -cf - 2>/dev/null) |
+        nm ssh -- "set -e; d=\$HOME/$remote_dir; rm -rf \"\$d.new\"; mkdir -p \"\$d.new\"; tar -xf - -C \"\$d.new\";
+            if [ -d \"\$d\" ]; then (cd \"\$d\" && find . -maxdepth 3 -type d \( -name build -o -name .build \) -prune -print) |
+                while read -r b; do mkdir -p \"\$d.new/\$(dirname \"\$b\")\"; mv \"\$d/\$b\" \"\$d.new/\$b\"; done; fi
+            rm -rf \"\$d\"; mv \"\$d.new\" \"\$d\"; cd \"\$d\";
+            git init -q; git add -A; git -c user.name=bin-mac -c user.email=bin-mac@dev-1 commit -qm 'source $sha'" >&2
+}
+
+cmd_run() {
+    local secrets=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --secrets) secrets="${2:?}"; shift 2 ;;
+            --) shift; break ;;
+            *) die "usage: bin/mac run [--secrets NAME,...] -- <command>" ;;
+        esac
+    done
+    [[ $# -gt 0 ]] || die "usage: bin/mac run [--secrets NAME,...] -- <command>"
+    if [[ "${BIN_MAC_SESSION:-}" != "$project" ]]; then
+        own_session
+    fi
+    ship
+    if [[ -n "$secrets" ]]; then
+        echo "==> mac: installing secrets ${secrets//,/ }" >&2
+        # shellcheck disable=SC2086
+        nm secrets install ${secrets//,/ } </dev/null >/dev/null
+    fi
+    echo "==> mac: $*" >&2
+    local script
+    script="$(printf 'set -eo pipefail\ncd "$HOME/%s"\nexport SOURCE_SHA=%q\n%s\n' "$remote_dir" "$(git -C "$top" rev-parse HEAD)" "$*")"
+    run_bg nm ssh -- bash -l -s <<<"$script"
+}
+
+cmd_session() {
+    [[ "${1:-}" == -- ]] && shift
+    [[ $# -gt 0 ]] || die "usage: bin/mac session -- <command>"
+    if [[ "${BIN_MAC_SESSION:-}" == "$project" ]]; then (cd "$top" && "$@"); return; fi
+    own_session
+    (cd "$top" && run_bg "$@")
+}
+
+cmd_pull() {
+    local src="${1:?usage: bin/mac pull <path-on-mac> <local-dir>}" dest="${2:?usage: bin/mac pull <path-on-mac> <local-dir>}"
+    dest="$(cd "$orig_pwd" && mkdir -p "$dest" && cd "$dest" && pwd)"
+    nm ssh -- "tar -cf - -C \$HOME/$remote_dir $(printf %q "$src")" </dev/null | tar -xf - -C "$dest"
+}
+
+case "${1:-}" in
+    run) shift; cmd_run "$@" ;;
+    session) shift; cmd_session "$@" ;;
+    pull) shift; cmd_pull "$@" ;;
+    status) nm status </dev/null ;;
+    stop) stop_mac ;;
+    *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

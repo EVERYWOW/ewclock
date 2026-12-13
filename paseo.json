@@ -1,0 +1,20 @@
+{
+  "worktree": {
+    "setup": "git config core.hooksPath .githooks"
+  },
+  "scripts": {
+    "dev": {
+      "type": "service",
+      "command": "bin/dev"
+    },
+    "check": {
+      "command": "bin/check"
+    },
+    "deploy": {
+      "command": "bin/deploy"
+    },
+    "merge": {
+      "command": "bin/merge"
+    }
+  }
+}
