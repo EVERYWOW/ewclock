@@ -18,9 +18,9 @@ Native SwiftUI set clock for iPhone, iPad, and Mac. The app targets iOS, iPadOS,
 - Open a normal resizable Mac window. Do not enter macOS full screen automatically.
 - Keep the Mac window toolbar present with its title and background hidden, so the native close, minimize, and zoom controls remain available. Show those controls during pointer activity anywhere over the window, keep them visible while the pointer is over a control, and hide them after two seconds of inactivity.
 - Let the user tap or click only the EVERYWOW logo to hide it immediately for the rest of the current app session. Restore it when the app process closes and reopens. On Mac, let the user drag the window from anywhere in its content. Add no other controls, settings, gestures, networking, analytics, persistence, or unrelated features.
-- Store the in-app logo at `EWClock/Resources/Assets.xcassets/EverywowLogo.imageset/everywow-logo-white.svg`. It was copied from `/Users/steffi/Library/CloudStorage/GoogleDrive-steffi@everywow.ch/Shared drives/EW Brand Materials/01 Logo/Logo/everywow-logo-white.svg`; the repository copy is the source of truth.
+- Store the in-app logo at `EWClock/Resources/Assets.xcassets/EverywowLogo.imageset/everywow-logo-white.svg`. It was copied from the EW Brand Materials shared drive (01 Logo/Logo/everywow-logo-white.svg); the repository copy is the source of truth.
 - Size the logo to 16% of the available width. Inset it from the left and bottom by the current `HH` glyphs' visible leading inset, so both edge distances match the visible clock margin and are equal in points. Recalculate that inset when the hour changes. Keep a clamped hit target of at least 44 × 44 points without moving or resizing the artwork, and do not show a keyboard focus border.
-- Store the company-logo icon at `EWClock/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png`. It was copied from `/Users/steffi/dev/ewtools/scripts/assets/everywow-favicon.png`; the repository copy is the source of truth.
+- Store the company-logo icon at `EWClock/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png`. It was copied from the EVERYWOW company-logo favicon (the EW Tools icon source); the repository copy is the source of truth.
 - Calculate the first-line width as two maximum measured `00` through `99` advances plus one colon advance, with zero implicit horizontal padding, scaled to `0.98 × available width`. Use two-thirds of that font size as the maximum for the centered seconds line, subject to the 5% vertical-margin rule.
 
 ## Identifiers
@@ -59,7 +59,7 @@ This project lives on Dev-1 in `~/projects/apps/ew-clock` (Linux). Xcode, Swift 
 - `bin/check`: full verification, must pass. Dev-1: `bash -n` on the scripts; nomac Mac: `script/test.sh` (xcodegen, unit tests, iOS Simulator and macOS builds). On a clean tree it stamps the checked commit in the git dir; the tracked `.githooks/pre-push` hook (`git config core.hooksPath .githooks`) only lets a stamped commit be pushed.
 - `bin/dev`: native app without a dev server; prints how to build and test on the Mac. After editing `project.yml`, regenerate the committed project: `bin/mac run -- 'xcodegen generate' && bin/mac pull EWClock.xcodeproj .`
 - `bin/deploy [--dry-run] ...`: internal TestFlight release (iOS/iPadOS + macOS) of `origin/main` in `~/projects/apps/.release/ew-clock-release`: next build number (App Store Connect and `project.yml`), one Mac session for xcodegen, the "Release TestFlight build N" commit, `bin/check`, `script/archive.sh` and both uploads, then Dev-1 waits for processing (`bin/lib/asc.mjs`) and pushes the bump commit. `--if-older-than-days N` skips while the newest build is younger; `--detach` runs it in the background and logs to `build/release-logs/scheduled.out`. Last line: `RESULT: RELEASED|SKIPPED|FAILED|DRY-RUN`.
-- `bin/merge [<branch>]`: merges the branch (default: the current one) into `main` locally under a lock, re-runs `bin/check` on the merged `main` (resetting it on failure), pushes `origin main` and deletes the branch.
+- `bin/merge [<branch>]`: lands the branch on `main` (global rule 26).
 - `bin/mac` is the only way to use a Mac. `bin/mac run [--secrets NAMES] -- '<command>'` ships the checkout (tracked + untracked, non-ignored files; never `.git` or secrets) to `~/drive/work/<checkout>` on the Mac as a throwaway one-commit git repo and runs the command there; `bin/mac session -- <cmd>` keeps one Mac for several runs; `bin/mac pull <path> <dir>` copies results back; `bin/mac status` / `bin/mac stop`. Whoever starts a Mac stops it on exit, failure or interruption, and nomac's own limits (5 min idle, 2 h, $3) stop it if Dev-1 dies. Never run `nomac start` by hand and never leave a Mac running (credit is prepaid, $0.90/h). The Mac runs macOS 26.6 with Xcode 27.2 and an iOS 27.2 Simulator: macOS 27 targets build there, but their tests cannot run.
 - Where older docs or surface guides say to run Xcode, `xcodebuild`, `swift` or a script "on this Mac", run it through `bin/mac run -- '<command>'`.
 - Secrets: never in the repo or in output. Dev-1 keeps them in `~/.config/agent-secrets/` (layout in its `README.md`): `apple/` (App Store Connect API key, Developer ID certificate, Sparkle key) and `projects/<name>/` (project `.env` and similar, linked into checkouts). Signing secrets reach the Mac only as on-request nomac secrets that `bin/deploy` installs (`nomac secrets` lists their names).
@@ -67,14 +67,12 @@ This project lives on Dev-1 in `~/projects/apps/ew-clock` (Linux). Xcode, Swift 
 ## Git
 
 - Repository: `git@github.com:EVERYWOW/ewclock.git (public)` (`main`). No GitHub Actions; checks run on Dev-1 + nomac.
-- Work in your own Paseo worktree on a branch, never directly on `main` (Paseo creates one per workspace; otherwise `git worktree add -b <branch> ../<name>`). Commit at each logical step.
-- Finish a task with `./bin/check` on the branch, then `./bin/merge` from the worktree. No GitHub PRs, no `gh`, never `--no-verify`, never push `main` by hand (release commits are pushed by `bin/deploy` after its own `bin/check`).
-- `bin/merge` refuses dirty worktrees and a diverged `main`. After a conflict or a failed check `main` stays untouched: run `git merge main` in your worktree, fix it and run `bin/merge` again.
+- Git workflow: global rule 26. Release commits (`Release TestFlight build N`) are pushed to `main` by `bin/deploy` after its own `bin/check`.
 
 ## Release Rules
 
 - Build with the current installed stable Xcode accepted by App Store Connect.
-- Authenticate every App Store Connect operation with the EVERYWOW App Store Connect API key, not an Apple ID. `script/asc_env.sh` reads `ASC_KEY_ID` and `ASC_ISSUER_ID` from the environment (on the nomac Mac: on-request nomac secrets that `bin/deploy` installs) or from `~/.appstoreconnect/ewclock.env`, and the key from `~/.appstoreconnect/private_keys/AuthKey_<ASC_KEY_ID>.p8`. On Dev-1 the key lives in `~/.config/agent-secrets/apple/`. Never commit the key ID, issuer ID, or key file to this public repository.
+- Authenticate every App Store Connect operation with the EVERYWOW App Store Connect API key, not an Apple ID. On Dev-1 the key ID and issuer are in `~/.config/agent-secrets/apple/asc.env` and the key is `AuthKey_<ASC_KEY_ID>.p8` in the same folder (layout in that folder's `README.md`). On the nomac Mac `bin/deploy` installs them as on-request nomac secrets (environment variables plus `~/.appstoreconnect/private_keys/AuthKey_<ASC_KEY_ID>.p8`), which `script/asc_env.sh` reads. Never commit the key ID, issuer ID, or key file to this public repository.
 - Use cloud-managed signing with team `L69664DD39`. `./script/archive.sh` archives iOS unsigned and macOS ad hoc, then the API-key export applies Apple Distribution signing. Releases do not need local development or distribution identities in the keychain.
 - Use `bin/lib/asc.mjs` on Dev-1 for App Store Connect API checks (`latest`, `states`, `wait`, `GET <path>`), such as build processing state and TestFlight group membership.
 - Verify the installed Xcode version is accepted by App Store Connect before each release. Do not treat the version used for the first release as a permanent requirement.
@@ -85,14 +83,13 @@ This project lives on Dev-1 in `~/projects/apps/ew-clock` (Linux). Xcode, Swift 
 - Internal testers must already be App Store Connect users. Ask before granting any new App Store Connect role solely to make someone eligible for internal testing.
 - EW Clock currently uses internal-only TestFlight distribution. External builds require TestFlight Beta App Review and must not be submitted unless Stefanie explicitly changes the distribution scope again.
 
-## Current TestFlight State
+## TestFlight State
 
-As of 17 November 2026:
+Check the current builds with `bin/lib/asc.mjs latest` and `bin/lib/asc.mjs states <appId> <build>` (builds older than 90 days expire; the scheduled release keeps a fresh one). Durable facts:
 
-- App Store Connect record `EW Clock` exists with Apple ID `6791122125` for iOS/iPadOS and macOS.
-- Version `1.0` builds are uploaded for iOS/iPadOS and macOS with `ITSAppUsesNonExemptEncryption = false`. Build `6` was the first uploaded with the App Store Connect API key and cloud-managed signing. Later builds come from the scheduled release. Builds older than 90 days expire.
-- The internal group `EVERYWOW Internal` has access to all builds and has `apps@everywow.ch` and `production@everywow.ch` as internal testers. Stefanie's private Apple ID installs EW Clock by redeeming one of these invitations. App Store Connect lists that tester under the invited EVERYWOW address.
-- EW Clock is a private beta. On 17 November 2026, the public link of the external group `EVERYWOW Public Beta` was disabled and removed from `README.md`. The group has no testers and contains only the expired build `4`. Newer builds were not submitted to TestFlight Beta App Review.
+- App Store Connect record `EW Clock` exists with Apple ID `6791122125` for iOS/iPadOS and macOS, version `1.0`, `ITSAppUsesNonExemptEncryption = false`.
+- The internal group `EVERYWOW Internal` has access to all builds and has `apps@everywow.ch` and `production@everywow.ch` as internal testers. Stefanie's private Apple ID installs EW Clock by redeeming one of these invitations; App Store Connect lists that tester under the invited EVERYWOW address.
+- EW Clock is a private beta. The public link of the external group `EVERYWOW Public Beta` is disabled and removed from `README.md`; the group has no testers. Builds are not submitted to TestFlight Beta App Review.
 - Nothing has been submitted to App Store review or configured for App Store release.
 
 The approved design is in `docs/superpowers/specs/2026-07-15-ew-clock-design.md`.
