@@ -4,8 +4,8 @@
 #
 # Usage:
 #   bin/mac run [--secrets NAME,...] [--keychain] -- <shell command>
-#       --keychain: run with a fresh unlocked temporary keychain as the default keychain (needed for
-#       codesign over SSH, e.g. cloud-managed signing in xcodebuild -exportArchive); removed afterwards.
+#       --keychain: unlock the Mac's login and nomac signing keychains first (codesign over SSH,
+#       e.g. xcodebuild -exportArchive, fails with errSecInternalComponent otherwise).
 #       Ships this checkout (tracked + untracked, non-ignored files; no .git, no secrets) to
 #       ~/drive/work/<checkout> on the Mac, makes it a throwaway one-commit git repo there,
 #       installs the named on-request nomac secrets and runs <shell command> in it with bash -l.
@@ -119,13 +119,17 @@ cmd_run() {
     echo "==> mac: $*" >&2
     local script prelude=""
     if [[ "$keychain" == 1 ]]; then
-        # SSH sessions cannot use the locked login keychain (codesign: errSecInternalComponent).
-        prelude='kc="$HOME/Library/Keychains/bin-mac-signing.keychain-db"; kcpw="$(uuidgen)"
-orig_kcs="$(security list-keychains -d user | tr -d \" | xargs)"; orig_default="$(security default-keychain -d user | tr -d \" | xargs)"
-security delete-keychain "$kc" 2>/dev/null || true
-security create-keychain -p "$kcpw" "$kc"; security set-keychain-settings "$kc"; security unlock-keychain -p "$kcpw" "$kc"
-security list-keychains -d user -s "$kc" $orig_kcs; security default-keychain -d user -s "$kc"
-trap '"'"'security default-keychain -d user -s "$orig_default"; security list-keychains -d user -s $orig_kcs; security delete-keychain "$kc"'"'"' EXIT
+        # An SSH session cannot use locked keychains (codesign: errSecInternalComponent). Unlock the login
+        # keychain (session password $NOMAC_MAC_PASSWORD) and nomac's signing keychain, which holds the team's
+        # Apple Distribution identity (password in ~/.nomac/keychain-password, written when secrets are
+        # installed), and let codesign use its keys without a prompt. See ~/NOMAC.md on the Mac.
+        # The Mac and its keychains are deleted when the session stops.
+        prelude='lk="$HOME/Library/Keychains/login.keychain-db"; nk="$HOME/Library/Keychains/nomac-signing.keychain-db"
+security unlock-keychain -p "$NOMAC_MAC_PASSWORD" "$lk"; security set-keychain-settings "$lk"
+if [[ -f "$nk" && -f "$HOME/.nomac/keychain-password" ]]; then
+    security unlock-keychain -p "$(cat "$HOME/.nomac/keychain-password")" "$nk"; security set-keychain-settings "$nk"
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$(cat "$HOME/.nomac/keychain-password")" "$nk" >/dev/null
+fi
 '
     fi
     script="$(printf 'set -eo pipefail\ncd "$HOME/%s"\nexport SOURCE_SHA=%q\n%s%s\n' "$remote_dir" "$(git -C "$top" rev-parse HEAD)" "$prelude" "$*")"
