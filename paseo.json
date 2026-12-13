@@ -4,7 +4,6 @@
   },
   "scripts": {
     "dev": {
-      "type": "service",
       "command": "bin/dev"
     },
     "check": {
