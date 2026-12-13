@@ -3,7 +3,9 @@
 # Identical in every ~/projects/apps repository; see AGENTS.md "Mac builds (nomac)".
 #
 # Usage:
-#   bin/mac run [--secrets NAME,...] -- <shell command>
+#   bin/mac run [--secrets NAME,...] [--keychain] -- <shell command>
+#       --keychain: run with a fresh unlocked temporary keychain as the default keychain (needed for
+#       codesign over SSH, e.g. cloud-managed signing in xcodebuild -exportArchive); removed afterwards.
 #       Ships this checkout (tracked + untracked, non-ignored files; no .git, no secrets) to
 #       ~/drive/work/<checkout> on the Mac, makes it a throwaway one-commit git repo there,
 #       installs the named on-request nomac secrets and runs <shell command> in it with bash -l.
@@ -95,15 +97,16 @@ ship() {
 }
 
 cmd_run() {
-    local secrets=""
+    local secrets="" keychain=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --secrets) secrets="${2:?}"; shift 2 ;;
+            --keychain) keychain=1; shift ;;
             --) shift; break ;;
-            *) die "usage: bin/mac run [--secrets NAME,...] -- <command>" ;;
+            *) die "usage: bin/mac run [--secrets NAME,...] [--keychain] -- <command>" ;;
         esac
     done
-    [[ $# -gt 0 ]] || die "usage: bin/mac run [--secrets NAME,...] -- <command>"
+    [[ $# -gt 0 ]] || die "usage: bin/mac run [--secrets NAME,...] [--keychain] -- <command>"
     if [[ "${BIN_MAC_SESSION:-}" != "$project" ]]; then
         own_session
     fi
@@ -114,8 +117,18 @@ cmd_run() {
         nm secrets install ${secrets//,/ } </dev/null >/dev/null
     fi
     echo "==> mac: $*" >&2
-    local script
-    script="$(printf 'set -eo pipefail\ncd "$HOME/%s"\nexport SOURCE_SHA=%q\n%s\n' "$remote_dir" "$(git -C "$top" rev-parse HEAD)" "$*")"
+    local script prelude=""
+    if [[ "$keychain" == 1 ]]; then
+        # SSH sessions cannot use the locked login keychain (codesign: errSecInternalComponent).
+        prelude='kc="$HOME/Library/Keychains/bin-mac-signing.keychain-db"; kcpw="$(uuidgen)"
+orig_kcs="$(security list-keychains -d user | tr -d \" | xargs)"; orig_default="$(security default-keychain -d user | tr -d \" | xargs)"
+security delete-keychain "$kc" 2>/dev/null || true
+security create-keychain -p "$kcpw" "$kc"; security set-keychain-settings "$kc"; security unlock-keychain -p "$kcpw" "$kc"
+security list-keychains -d user -s "$kc" $orig_kcs; security default-keychain -d user -s "$kc"
+trap '"'"'security default-keychain -d user -s "$orig_default"; security list-keychains -d user -s $orig_kcs; security delete-keychain "$kc"'"'"' EXIT
+'
+    fi
+    script="$(printf 'set -eo pipefail\ncd "$HOME/%s"\nexport SOURCE_SHA=%q\n%s%s\n' "$remote_dir" "$(git -C "$top" rev-parse HEAD)" "$prelude" "$*")"
     run_bg nm ssh -- bash -l -s <<<"$script"
 }
 

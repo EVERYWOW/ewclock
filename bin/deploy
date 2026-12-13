@@ -24,12 +24,12 @@ if [[ "${1:-}" == --mac-stage ]]; then
     git add project.yml EWClock.xcodeproj/project.pbxproj
     git commit --quiet -m "Release TestFlight build $BUILD"
     ./bin/check
-    bin/mac run --secrets "$SECRETS" -- './script/archive.sh 2>&1 | xcbeautify --quiet'
+    bin/mac run --secrets "$SECRETS" --keychain -- './script/archive.sh 2>&1 | xcbeautify --quiet'
     for platform in ios:IOS macos:MAC_OS; do
         for attempt in 1 2 3; do
             if [[ "$(bin/lib/asc.mjs states "$APP_ID" "$BUILD" || true)" == *"${platform#*:}="* ]]; then break; fi
             echo "==> upload ${platform%%:*} (attempt $attempt)"
-            bin/mac run --secrets "$SECRETS" -- "./script/upload_testflight.sh ${platform%%:*} 2>&1 | tail -15" && break
+            bin/mac run --secrets "$SECRETS" --keychain -- "./script/upload_testflight.sh ${platform%%:*} 2>&1 | tail -15" && break
             (( attempt < 3 )) || { echo "ERROR: uploading ${platform%%:*} build $BUILD failed 3 times" >&2; exit 1; }
             sleep 120
         done
