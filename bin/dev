@@ -5,4 +5,4 @@
 #   bin/mac run -- ./scripts/test.sh             the same tests, unstamped
 #   nomac desktop (from ~/.local/share/nomac/ew-clock while a bin/mac session runs) shows the Mac's screen.
 set -euo pipefail
-sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
