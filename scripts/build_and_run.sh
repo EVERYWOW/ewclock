@@ -30,10 +30,10 @@ esac
 
 pkill -x "$APP_NAME" >/dev/null 2>&1 || true
 
-# shellcheck source=script/local_signing.sh
-source "$ROOT_DIR/script/local_signing.sh"
+# shellcheck source=scripts/local_signing.sh
+source "$ROOT_DIR/scripts/local_signing.sh"
 
-"$ROOT_DIR/script/generate.sh"
+"$ROOT_DIR/scripts/generate.sh"
 xcodebuild \
   -project "$PROJECT" \
   -scheme EWClock-macOS \
