@@ -10,8 +10,8 @@ IOS_ARCHIVE="$ARCHIVE_DIR/EWClock-iOS.xcarchive"
 MACOS_ARCHIVE="$ARCHIVE_DIR/EWClock-macOS.xcarchive"
 PLATFORM="${1:-all}"
 
-# shellcheck source=script/asc_env.sh
-source "$ROOT_DIR/script/asc_env.sh"
+# shellcheck source=scripts/asc_env.sh
+source "$ROOT_DIR/scripts/asc_env.sh"
 
 mkdir -p "$UPLOAD_DIR"
 
@@ -21,7 +21,7 @@ upload_archive() {
 
   if [[ ! -d "$archive" ]]; then
     echo "Missing archive: $archive" >&2
-    echo "Run ./script/archive.sh before uploading." >&2
+    echo "Run ./scripts/archive.sh before uploading." >&2
     exit 1
   fi
 

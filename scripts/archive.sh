@@ -11,15 +11,15 @@ TEAM_ID="L69664DD39"
 IOS_ARCHIVE="$ARCHIVE_DIR/EWClock-iOS.xcarchive"
 MACOS_ARCHIVE="$ARCHIVE_DIR/EWClock-macOS.xcarchive"
 
-# shellcheck source=script/asc_env.sh
-source "$ROOT_DIR/script/asc_env.sh"
+# shellcheck source=scripts/asc_env.sh
+source "$ROOT_DIR/scripts/asc_env.sh"
 
 # Archives are not signed with local certificates. The export steps below use
 # the App Store Connect API key for cloud-managed distribution signing, so a
 # release needs only the API key, not development or distribution identities
 # in this Mac's keychain. The iOS app has no entitlements and is archived
 # unsigned. The Mac app is signed ad hoc so its sandbox entitlement is kept.
-"$ROOT_DIR/script/generate.sh"
+"$ROOT_DIR/scripts/generate.sh"
 rm -rf "$IOS_ARCHIVE" "$MACOS_ARCHIVE" "$EXPORT_DIR/iOS" "$EXPORT_DIR/macOS"
 mkdir -p "$ARCHIVE_DIR" "$EXPORT_DIR"
 

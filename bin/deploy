@@ -5,8 +5,8 @@
 #   --if-older-than-days N  skip (RESULT: SKIPPED) while the newest App Store Connect build is younger than N days (weekly schedule)
 #   --detach                run in the background (setsid) and log to build/release-logs/scheduled.out; for agent runners
 # Steps: next build = max(App Store Connect, project.yml) + 1 -> release worktree of origin/main (~/projects/apps/.release/ew-clock-release)
-#   -> one nomac Mac session (always stopped afterwards): xcodegen, commit "Release TestFlight build N", bin/check,
-#      script/archive.sh, upload iOS + macOS (App Store Connect API key, cloud-managed signing)
+#   -> one nomac Mac session (always stopped afterwards): commit "Release TestFlight build N", bin/check,
+#      scripts/archive.sh, upload iOS + macOS (App Store Connect API key, cloud-managed signing)
 #   -> on Dev-1: wait until both builds are VALID in App Store Connect -> push the bump commit to main.
 # The last line is RESULT: RELEASED, SKIPPED, FAILED or DRY-RUN.
 set -euo pipefail
@@ -19,17 +19,15 @@ SECRETS=ASC_KEY_ID,ASC_ISSUER_ID,ASC_API_KEY_P8
 if [[ "${1:-}" == --mac-stage ]]; then
     BUILD="$2"
     sed -i -E "s/^( *CURRENT_PROJECT_VERSION: *)[0-9]+ *$/\1$BUILD/" project.yml
-    bin/mac run -- 'xcodegen generate --quiet'
-    bin/mac pull EWClock.xcodeproj/project.pbxproj .
-    git add project.yml EWClock.xcodeproj/project.pbxproj
+    git add project.yml
     git commit --quiet -m "Release TestFlight build $BUILD"
     ./bin/check
-    bin/mac run --secrets "$SECRETS" --keychain -- './script/archive.sh 2>&1 | xcbeautify --quiet'
+    bin/mac run --secrets "$SECRETS" --keychain -- './scripts/archive.sh 2>&1 | xcbeautify --quiet'
     for platform in ios:IOS macos:MAC_OS; do
         for attempt in 1 2 3; do
             if [[ "$(bin/lib/asc.mjs states "$APP_ID" "$BUILD" || true)" == *"${platform#*:}="* ]]; then break; fi
             echo "==> upload ${platform%%:*} (attempt $attempt)"
-            bin/mac run --secrets "$SECRETS" --keychain -- "./script/upload_testflight.sh ${platform%%:*} 2>&1 | tail -15" && break
+            bin/mac run --secrets "$SECRETS" --keychain -- "./scripts/upload_testflight.sh ${platform%%:*} 2>&1 | tail -15" && break
             (( attempt < 3 )) || { echo "ERROR: uploading ${platform%%:*} build $BUILD failed 3 times" >&2; exit 1; }
             sleep 120
         done

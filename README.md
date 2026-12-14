@@ -54,13 +54,13 @@ xcodegen generate
 Build and open the Mac app:
 
 ```sh
-./script/build_and_run.sh
+./scripts/build_and_run.sh
 ```
 
 Run unit tests and platform build checks:
 
 ```sh
-./script/test.sh
+./scripts/test.sh
 ```
 
 ## License
