@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Runs the global pre-commit hook (gitleaks secret scan of staged changes, from agent-config).
+# These repos set core.hooksPath=.githooks for the stamp-checking pre-push hook, which makes git
+# skip ~/.config/git/hooks entirely; this file brings the global pre-commit hook back.
+# Keep identical across all projects.
+set -euo pipefail
+GLOBAL_HOOKS="$(git config --global --get core.hooksPath || true)"
+GLOBAL_HOOKS="${GLOBAL_HOOKS/#\~/$HOME}"
+[[ -n "$GLOBAL_HOOKS" ]] || GLOBAL_HOOKS="$HOME/.config/git/hooks"
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+if [[ "$(cd "$GLOBAL_HOOKS" 2>/dev/null && pwd -P)" == "$HERE" ]]; then
+    exit 0   # this directory is the global hooks directory; never recurse
+fi
+if [[ -x "$GLOBAL_HOOKS/pre-commit" ]]; then
+    exec "$GLOBAL_HOOKS/pre-commit" "$@"
+fi
+exit 0
