@@ -29,11 +29,13 @@ EW Clock shows the current local time in 24-hour format. Hours and minutes fill 
 
 A white bar along the top shows elapsed time in the current hour. A second bar along the bottom shows elapsed time in the current minute. Both move continuously, so you can judge the remaining time at a glance.
 
-On iPhone and iPad, EW Clock supports portrait and landscape. On Mac, it runs in a normal resizable window. Tap or click the EVERYWOW logo to hide it for the rest of the current app session.
+On iPhone and iPad, EW Clock supports portrait and landscape. On Mac, you can resize the window and drag it from anywhere inside. Move the pointer over the window to show the close, minimize, and zoom controls. They hide after two seconds of inactivity unless the pointer is over a control.
+
+Tap or click the EVERYWOW logo to hide it. The time and progress bars stay visible. The logo returns when you quit and reopen the app.
 
 ## TestFlight
 
-EW Clock is in a private TestFlight beta for iPhone, iPad, and Mac, available to EVERYWOW’s internal testers. A public App Store release is planned. This repository contains the current source code for all three platforms.
+EW Clock is available by invitation to EVERYWOW’s internal testers on iPhone, iPad, and Mac. You can also [build it locally](#build-locally) from this repository.
 
 ## About EVERYWOW
 
@@ -41,23 +43,19 @@ EW Clock came out of the video production work at [EVERYWOW](https://everywow.ch
 
 Planning a corporate video, filmed event, livestream, or studio? Meet the [EVERYWOW video production team](https://everywow.ch).
 
-## Build Locally
+## Build locally
 
 EW Clock requires iOS, iPadOS, or macOS 26.0 or later.
 
-Generate the project:
+Use a Mac with Xcode 26 or later and XcodeGen. Both scripts generate the Xcode project and sign local builds ad hoc, so you don’t need a development certificate.
 
-```sh
-xcodegen generate
-```
-
-Build and open the Mac app:
+To build and open the Mac app, run
 
 ```sh
 ./scripts/build_and_run.sh
 ```
 
-Run unit tests and platform build checks:
+To run unit tests and build for the iOS Simulator and Mac, run
 
 ```sh
 ./scripts/test.sh
