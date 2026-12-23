@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreText
 import Foundation
 import Testing
@@ -48,6 +49,44 @@ struct ClockTimeTests {
         let time = ClockTime(date: date("2026-07-15T07:08:09Z"), timeZone: utc)
 
         #expect(time.segments == ["07", "08", "09"])
+    }
+
+    struct RolloverCase: Sendable {
+        let iso: String
+        let zoneID: String
+        let subsecond: TimeInterval
+        let expected: [String]
+    }
+
+    @Test(
+        "Rollovers, 24-hour times, DST, and sub-second flooring follow local zone",
+        arguments: [
+            RolloverCase(iso: "2026-07-15T13:05:09Z", zoneID: "UTC", subsecond: 0, expected: ["13", "05", "09"]),
+            RolloverCase(iso: "2026-07-15T23:59:59Z", zoneID: "UTC", subsecond: 0.999, expected: ["23", "59", "59"]),
+            RolloverCase(iso: "2026-07-16T00:00:00Z", zoneID: "UTC", subsecond: 0, expected: ["00", "00", "00"]),
+            RolloverCase(iso: "2026-01-15T22:59:59Z", zoneID: "Europe/Zurich", subsecond: 0, expected: ["23", "59", "59"]),
+            RolloverCase(iso: "2026-01-15T23:00:00Z", zoneID: "Europe/Zurich", subsecond: 0, expected: ["00", "00", "00"]),
+            RolloverCase(iso: "2026-03-29T00:59:59Z", zoneID: "Europe/Zurich", subsecond: 0, expected: ["01", "59", "59"]),
+            RolloverCase(iso: "2026-03-29T01:00:00Z", zoneID: "Europe/Zurich", subsecond: 0, expected: ["03", "00", "00"]),
+            RolloverCase(iso: "2026-10-25T00:59:59Z", zoneID: "Europe/Zurich", subsecond: 0, expected: ["02", "59", "59"]),
+            RolloverCase(iso: "2026-10-25T01:00:00Z", zoneID: "Europe/Zurich", subsecond: 0, expected: ["02", "00", "00"]),
+            RolloverCase(iso: "2026-01-15T18:29:59Z", zoneID: "Asia/Kolkata", subsecond: 0, expected: ["23", "59", "59"]),
+            RolloverCase(iso: "2026-01-15T18:30:00Z", zoneID: "Asia/Kolkata", subsecond: 0, expected: ["00", "00", "00"]),
+        ]
+    )
+    func rolloversAndLocalZones(_ testCase: RolloverCase) {
+        let zone = testCase.zoneID == "UTC" ? utc : TimeZone(identifier: testCase.zoneID)!
+        let time = ClockTime(date: date(testCase.iso).addingTimeInterval(testCase.subsecond), timeZone: zone)
+        #expect(time.segments == testCase.expected)
+    }
+
+    @Test("Two-digit formatter matches POSIX table across 0...99 and falls back")
+    func twoDigitsTableAndFallback() {
+        let posix = Locale(identifier: "en_US_POSIX")
+        for value in 0...99 {
+            #expect(ClockTime.twoDigits(value) == String(format: "%02d", locale: posix, value))
+        }
+        #expect(ClockTime.twoDigits(100) == "100")
     }
 
     private func date(_ value: String) -> Date {
@@ -241,14 +280,20 @@ struct ClockTypographyTests {
         )
     }
 
-    @Test("Registration exposes the approved PostScript instance")
+    @Test("Registration is idempotent and defaultMetrics matches explicit metrics")
     func approvedFontIsRegistered() throws {
+        try BrandFont.register()
         try BrandFont.register()
 
         let font = CTFontCreateWithName(BrandFont.postScriptName as CFString, 100, nil)
         let resolvedName = CTFontCopyPostScriptName(font) as String
+        let explicitMetrics = ClockTypography.metrics(
+            fontName: BrandFont.postScriptName,
+            referenceSize: 100
+        )
 
         #expect(resolvedName == BrandFont.postScriptName)
+        #expect(ClockTypography.defaultMetrics == explicitMetrics)
     }
 
     @Test("Every two-character value uses fixed two-line slot centers")
@@ -262,6 +307,7 @@ struct ClockTypographyTests {
             availableSize: CGSize(width: 1_000, height: 1_000),
             metrics: metrics
         )
+        let canvasSize = CGSize(width: 1_000, height: layout.blockHeight + 200)
         let expectedCenters = layout
             .mainSlots(hours: "00", minutes: "00")
             .map(\.centerX)
@@ -271,50 +317,106 @@ struct ClockTypographyTests {
             metrics.referenceSize,
             nil
         )
-        let clockTime = ClockTime(
-            date: Date(timeIntervalSince1970: 0),
-            timeZone: TimeZone(secondsFromGMT: 0)!
-        )
 
         for value in 0...99 {
             let text = twoDigits(value)
             let slots = layout.mainSlots(hours: text, minutes: text)
-            let canvasSize = CGSize(
-                width: 1_000,
-                height: layout.blockHeight + 200
-            )
-            let path = ClockTypography.glyphPath(
-                time: clockTime,
-                layout: layout,
-                canvasSize: canvasSize,
-                fontName: BrandFont.postScriptName
-            )
-            let pathBounds = path.boundingBoxOfPath
 
-            #expect(
-                measuredAdvance(of: text, in: font)
-                    <= metrics.segmentAdvance
-            )
+            #expect(measuredAdvance(of: text, in: font) <= metrics.segmentAdvance)
             #expect(slots.map(\.text) == [text, ":", text])
             #expect(slots.map(\.centerX) == expectedCenters)
-            #expect(
-                layout.secondsSlot(seconds: text).centerX
-                    == expectedSecondsCenter
-            )
-            #expect(!path.isEmpty)
-            #expect(pathBounds.minX >= 10)
-            #expect(pathBounds.maxX <= 990)
-            #expect(pathBounds.minY >= 0)
-            #expect(pathBounds.maxY <= canvasSize.height)
-            #expect(
-                abs(
-                    layout.blockOriginY(canvasHeight: canvasSize.height)
-                        - 100
-                ) < 0.000_001
-            )
+            #expect(layout.secondsSlot(seconds: text).centerX == expectedSecondsCenter)
         }
 
+        let utc = TimeZone(secondsFromGMT: 0)!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+
+        for hour in 0...23 {
+            let date = calendar.date(from: DateComponents(year: 2026, month: 7, day: 15, hour: hour, minute: (hour * 5) % 60, second: 59 - hour))!
+            let time = ClockTime(date: date, timeZone: utc)
+            let path = ClockTypography.glyphPath(time: time, layout: layout, canvasSize: canvasSize, fontName: BrandFont.postScriptName)
+            let bounds = path.boundingBoxOfPath
+            let expectedInset = ClockTypography.mainInkLeadingInset(availableWidth: canvasSize.width, metrics: metrics, leadingSegment: time.hours)
+            #expect(!path.isEmpty)
+            #expect(bounds.minX >= 0 && bounds.maxX <= canvasSize.width)
+            #expect(bounds.minY >= 0 && bounds.maxY <= canvasSize.height)
+            #expect(abs(bounds.minX - expectedInset) < 0.05)
+        }
+
+        let midnightPath = ClockTypography.glyphPath(
+            time: ClockTime(date: Date(timeIntervalSince1970: 0), timeZone: utc),
+            layout: layout,
+            canvasSize: canvasSize,
+            fontName: BrandFont.postScriptName
+        )
+        #expect(midnightPath.boundingBoxOfPath.minX >= 10)
+        #expect(midnightPath.boundingBoxOfPath.maxX <= 990)
+        #expect(abs(layout.blockOriginY(canvasHeight: canvasSize.height) - 100) < 0.000_001)
         #expect(abs(layout.mainRunWidth - 980) < 0.000_001)
+    }
+
+    @Test("Zero available width produces an empty glyph path and zero inset")
+    func zeroWidthProducesEmptyGlyphPath() throws {
+        try BrandFont.register()
+        let metrics = ClockTypography.metrics(fontName: BrandFont.postScriptName, referenceSize: 100)
+        let canvasSize = CGSize(width: 0, height: 400)
+        let layout = ClockTypography.layout(availableSize: canvasSize, metrics: metrics)
+        let time = ClockTime(date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)
+        let path = ClockTypography.glyphPath(time: time, layout: layout, canvasSize: canvasSize, fontName: BrandFont.postScriptName)
+
+        #expect(layout.mainFontSize == 0 && layout.secondsFontSize == 0)
+        #expect(path.isEmpty)
+        #expect(ClockTypography.mainInkLeadingInset(availableWidth: 0, metrics: metrics, leadingSegment: "00") == 0)
+    }
+
+    @Test("Window sizes preserve margins and height constraints leave leading ink unchanged")
+    func constrainedWindowSizesAndReferenceInk() throws {
+        try BrandFont.register()
+        let metrics = ClockTypography.metrics(fontName: BrandFont.postScriptName, referenceSize: 100)
+        let sizes = [
+            CGSize(width: 393, height: 852),
+            CGSize(width: 852, height: 393),
+            CGSize(width: 1_000, height: 400),
+            CGSize(width: 1_400, height: 180),
+            CGSize(width: 300, height: 900),
+        ]
+        for size in sizes {
+            let layout = ClockTypography.layout(availableSize: size, metrics: metrics)
+            let maxSeconds = (2.0 / 3.0) * layout.mainFontSize
+            #expect(abs(layout.mainRunWidth - (0.98 * size.width)) < 0.000_001)
+            #expect(layout.secondsFontSize >= 0 && layout.secondsFontSize <= maxSeconds + 0.000_001)
+            if layout.secondsFontSize > 0 {
+                #expect(layout.blockHeight <= (0.9 * size.height) + 0.000_001)
+                #expect(layout.blockOriginY(canvasHeight: size.height) >= (0.05 * size.height) - 0.000_001)
+                if layout.secondsFontSize < maxSeconds - 0.000_001 {
+                    #expect(abs(layout.blockHeight - (0.9 * size.height)) < 0.000_001)
+                }
+            }
+        }
+        let portrait = ClockTypography.layout(availableSize: CGSize(width: 393, height: 852), metrics: metrics)
+        #expect(abs(portrait.secondsFontSize - ((2.0 / 3.0) * portrait.mainFontSize)) < 0.000_001)
+        #expect(ClockTypography.layout(availableSize: CGSize(width: 1_400, height: 180), metrics: metrics).secondsFontSize == 0)
+
+        let referenceWidth = metrics.mainReferenceAdvance / 0.98
+        let referenceSize = CGSize(width: referenceWidth, height: 1_000)
+        let referenceLayout = ClockTypography.layout(availableSize: referenceSize, metrics: metrics)
+        let unconstrained = ClockTypography.layout(availableSize: CGSize(width: 1_000, height: 1_000), metrics: metrics)
+        let zeroSecondsSize = CGSize(width: 1_000, height: ((unconstrained.mainLineHeight + unconstrained.lineGap) / 0.9) - 1)
+        let zeroSecondsLayout = ClockTypography.layout(availableSize: zeroSecondsSize, metrics: metrics)
+        let utc = TimeZone(secondsFromGMT: 0)!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+
+        for hour in [0, 1, 8, 11, 23] {
+            let time = ClockTime(date: calendar.date(from: DateComponents(year: 2026, month: 7, day: 15, hour: hour))!, timeZone: utc)
+            let refInset = ClockTypography.mainInkLeadingInset(availableWidth: referenceWidth, metrics: metrics, leadingSegment: time.hours)
+            let inset1000 = ClockTypography.mainInkLeadingInset(availableWidth: 1_000, metrics: metrics, leadingSegment: time.hours)
+            let refPath = ClockTypography.glyphPath(time: time, layout: referenceLayout, canvasSize: referenceSize, fontName: BrandFont.postScriptName)
+            let zeroPath = ClockTypography.glyphPath(time: time, layout: zeroSecondsLayout, canvasSize: zeroSecondsSize, fontName: BrandFont.postScriptName)
+            #expect(abs(refPath.boundingBoxOfPath.minX - refInset) < 0.001)
+            #expect(abs(zeroPath.boundingBoxOfPath.minX - inset1000) < 0.05)
+        }
     }
 
     private func twoDigits(_ value: Int) -> String {
@@ -375,6 +477,25 @@ struct EverywowLogoLayoutTests {
         #expect(layout.hitTargetFrame.minX == 0)
         #expect(layout.hitTargetFrame.maxY == 60)
     }
+
+    @Test("Large, tiny, and zero containers size and clamp logo hit targets")
+    func largeTinyAndZeroContainers() {
+        let large = EverywowLogoLayout(availableSize: CGSize(width: 2_000, height: 1_000), edgeInset: 40)
+        #expect(large.artworkFrame.height > 44)
+        #expect(abs(large.artworkFrame.minX - 40) < 0.000_001)
+        #expect(abs(1_000 - large.artworkFrame.maxY - 40) < 0.000_001)
+        #expect(abs(large.hitTargetFrame.minX - large.artworkFrame.minX) < 0.000_001)
+        #expect(abs(large.hitTargetFrame.minY - large.artworkFrame.minY) < 0.000_001)
+        #expect(abs(large.hitTargetFrame.width - large.artworkFrame.width) < 0.000_001)
+        #expect(abs(large.hitTargetFrame.height - large.artworkFrame.height) < 0.000_001)
+
+        let tiny = EverywowLogoLayout(availableSize: CGSize(width: 30, height: 20), edgeInset: 2)
+        #expect(abs(tiny.artworkFrame.minX - 2) < 0.000_001 && abs(tiny.artworkFrame.maxY - 18) < 0.000_001)
+        #expect(tiny.hitTargetFrame == CGRect(x: 0, y: 0, width: 30, height: 20))
+
+        let zero = EverywowLogoLayout(availableSize: .zero, edgeInset: 0)
+        #expect(zero.artworkFrame == .zero && zero.hitTargetFrame == .zero)
+    }
 }
 
 @Suite("Mac window control visibility")
@@ -433,5 +554,33 @@ struct WindowControlVisibilityStateTests {
         state.recordPointerActivity(at: .seconds(5))
         state.reset()
         #expect(state == WindowControlVisibilityState())
+    }
+
+    @Test("Hover activity, control re-entry, and idle or hidden exits behave cleanly")
+    func hoverActivityReentryAndHiddenExits() {
+        var state = WindowControlVisibilityState()
+        state.update(at: .seconds(10))
+        state.pointerExitedWindow(at: .seconds(11))
+        #expect(!state.isVisible && state.nextHideDeadline == nil)
+
+        state.setPointerOverControl(true, at: .seconds(1))
+        state.recordPointerActivity(at: .seconds(1.5))
+        #expect(state.isVisible && state.nextHideDeadline == nil)
+        state.setPointerOverControl(false, at: .seconds(2))
+        #expect(state.nextHideDeadline == .seconds(4))
+        state.setPointerOverControl(true, at: .seconds(3.5))
+        state.update(at: .seconds(10))
+        #expect(state.isVisible && state.nextHideDeadline == nil)
+
+        state.reset()
+        state.recordPointerActivity(at: .zero)
+        state.pointerExitedWindow(at: .seconds(1.5))
+        #expect(state.isVisible && state.nextHideDeadline == .seconds(3.5))
+        state.update(at: .seconds(3.499))
+        #expect(state.isVisible)
+        state.update(at: .seconds(3.5))
+        #expect(!state.isVisible && state.nextHideDeadline == nil)
+        state.pointerExitedWindow(at: .seconds(5))
+        #expect(!state.isVisible && state.nextHideDeadline == nil)
     }
 }

@@ -12,7 +12,9 @@
 
 ASC_ENV_FILE="${ASC_ENV_FILE:-$HOME/.appstoreconnect/ewclock.env}"
 if [[ -f "$ASC_ENV_FILE" ]]; then
-  while IFS='=' read -r name value; do
+  while IFS='=' read -r name value || [[ -n "${name:-}" ]]; do
+    name="${name%$'\r'}"
+    value="${value%$'\r'}"
     case "$name" in
       ASC_KEY_ID|ASC_ISSUER_ID|ASC_KEY_PATH)
         if [[ -z "${!name:-}" ]]; then

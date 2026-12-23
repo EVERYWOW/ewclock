@@ -116,7 +116,10 @@ final class MacWindowControlsController: NSObject {
             return
         }
 
-        let isOverControl = controlButtons(in: window).contains { button in
+        let isOverControl = Self.controlTypes.contains { controlType in
+            guard let button = window.standardWindowButton(controlType) else {
+                return false
+            }
             let windowFrame = button.convert(button.bounds, to: nil)
             return window.convertToScreen(windowFrame).contains(pointerLocation)
         }
@@ -141,9 +144,13 @@ final class MacWindowControlsController: NSObject {
             return
         }
 
-        let buttons = controlButtons(in: window)
-        for button in buttons {
-            button.isHidden = !state.isVisible
+        let shouldHide = !state.isVisible
+        for controlType in Self.controlTypes {
+            guard let button = window.standardWindowButton(controlType),
+                  button.isHidden != shouldHide else {
+                continue
+            }
+            button.isHidden = shouldHide
         }
     }
 

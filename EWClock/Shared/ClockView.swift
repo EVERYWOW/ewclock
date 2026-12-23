@@ -8,10 +8,7 @@ struct ClockView: View {
 
     init(
         isLogoVisible: Binding<Bool>,
-        metrics: ClockTypography.Metrics = ClockTypography.metrics(
-            fontName: BrandFont.postScriptName,
-            referenceSize: 100
-        ),
+        metrics: ClockTypography.Metrics = ClockTypography.defaultMetrics,
         now: Date = Date()
     ) {
         _isLogoVisible = isLogoVisible
