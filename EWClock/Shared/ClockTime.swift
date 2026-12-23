@@ -1,6 +1,15 @@
 import Foundation
 
 struct ClockTime: Equatable, Sendable {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let twoDigitTable: [String] = (0...99).map { value in
+        String(
+            format: "%02d",
+            locale: posixLocale,
+            value
+        )
+    }
+
     let hours: String
     let minutes: String
     let seconds: String
@@ -11,7 +20,7 @@ struct ClockTime: Equatable, Sendable {
 
     init(date: Date, timeZone: TimeZone = .current) {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = Locale(identifier: "en_US_POSIX")
+        calendar.locale = Self.posixLocale
         calendar.timeZone = timeZone
 
         let components = calendar.dateComponents(
@@ -24,10 +33,14 @@ struct ClockTime: Equatable, Sendable {
         seconds = Self.twoDigits(components.second ?? 0)
     }
 
-    private static func twoDigits(_ value: Int) -> String {
-        String(
+    static func twoDigits(_ value: Int) -> String {
+        if (0...99).contains(value) {
+            return twoDigitTable[value]
+        }
+
+        return String(
             format: "%02d",
-            locale: Locale(identifier: "en_US_POSIX"),
+            locale: posixLocale,
             value
         )
     }

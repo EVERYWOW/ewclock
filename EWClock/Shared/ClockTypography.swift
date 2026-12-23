@@ -2,6 +2,11 @@ import CoreText
 import Foundation
 
 enum ClockTypography {
+    static let defaultMetrics: Metrics = metrics(
+        fontName: BrandFont.postScriptName,
+        referenceSize: 100
+    )
+
     struct Metrics: Equatable, Sendable {
         let referenceSize: CGFloat
         let widestSegment: String
@@ -93,11 +98,7 @@ enum ClockTypography {
 
         let font = CTFontCreateWithName(fontName as CFString, referenceSize, nil)
         let segmentMeasurements = (0...99).map { value in
-            let text = String(
-                format: "%02d",
-                locale: Locale(identifier: "en_US_POSIX"),
-                value
-            )
+            let text = ClockTime.twoDigits(value)
             return (text: text, advance: advance(of: text, in: font))
         }
         let maximumAdvance = segmentMeasurements.map(\.advance).max()!
@@ -218,6 +219,10 @@ enum ClockTypography {
         canvasSize: CGSize,
         fontName: String
     ) -> CGPath {
+        guard layout.mainFontSize > 0 else {
+            return CGMutablePath()
+        }
+
         let mainFont = CTFontCreateWithName(
             fontName as CFString,
             layout.mainFontSize,
@@ -270,30 +275,7 @@ enum ClockTypography {
     }
 
     private static func advance(of text: String, in font: CTFont) -> CGFloat {
-        let characters = Array(text.utf16)
-        var glyphs = Array(repeating: CGGlyph(), count: characters.count)
-
-        let allCharactersMapped = characters.withUnsafeBufferPointer { characterBuffer in
-            glyphs.withUnsafeMutableBufferPointer { glyphBuffer in
-                CTFontGetGlyphsForCharacters(
-                    font,
-                    characterBuffer.baseAddress!,
-                    glyphBuffer.baseAddress!,
-                    characters.count
-                )
-            }
-        }
-        precondition(allCharactersMapped, "The clock font must contain \(text)")
-
-        return glyphs.withUnsafeBufferPointer { glyphBuffer in
-            CTFontGetAdvancesForGlyphs(
-                font,
-                .horizontal,
-                glyphBuffer.baseAddress!,
-                nil,
-                glyphs.count
-            )
-        }
+        glyphsAndAdvances(for: text, in: font).totalAdvance
     }
 
     private static func append(
@@ -303,36 +285,12 @@ enum ClockTypography {
         font: CTFont,
         to path: CGMutablePath
     ) {
-        let characters = Array(text.utf16)
-        var glyphs = Array(repeating: CGGlyph(), count: characters.count)
-        var advances = Array(repeating: CGSize.zero, count: characters.count)
+        let (glyphs, advances, totalAdvance) = glyphsAndAdvances(
+            for: text,
+            in: font
+        )
 
-        let allCharactersMapped = characters.withUnsafeBufferPointer { characters in
-            glyphs.withUnsafeMutableBufferPointer { glyphs in
-                CTFontGetGlyphsForCharacters(
-                    font,
-                    characters.baseAddress!,
-                    glyphs.baseAddress!,
-                    characters.count
-                )
-            }
-        }
-        precondition(allCharactersMapped, "The clock font must contain \(text)")
-
-        _ = glyphs.withUnsafeBufferPointer { glyphs in
-            advances.withUnsafeMutableBufferPointer { advances in
-                CTFontGetAdvancesForGlyphs(
-                    font,
-                    .horizontal,
-                    glyphs.baseAddress!,
-                    advances.baseAddress!,
-                    glyphs.count
-                )
-            }
-        }
-
-        var glyphOriginX = centerX
-            - (advances.reduce(0) { $0 + $1.width } / 2)
+        var glyphOriginX = centerX - (totalAdvance / 2)
         for (glyph, advance) in zip(glyphs, advances) {
             var transform = CGAffineTransform(
                 a: 1,
@@ -351,5 +309,41 @@ enum ClockTypography {
             }
             glyphOriginX += advance.width
         }
+    }
+
+    private static func glyphsAndAdvances(
+        for text: String,
+        in font: CTFont
+    ) -> (glyphs: [CGGlyph], advances: [CGSize], totalAdvance: CGFloat) {
+        let characters = Array(text.utf16)
+        precondition(!characters.isEmpty, "Clock text cannot be empty")
+        var glyphs = Array(repeating: CGGlyph(), count: characters.count)
+        var advances = Array(repeating: CGSize.zero, count: characters.count)
+
+        let allCharactersMapped = characters.withUnsafeBufferPointer { characterBuffer in
+            glyphs.withUnsafeMutableBufferPointer { glyphBuffer in
+                CTFontGetGlyphsForCharacters(
+                    font,
+                    characterBuffer.baseAddress!,
+                    glyphBuffer.baseAddress!,
+                    characters.count
+                )
+            }
+        }
+        precondition(allCharactersMapped, "The clock font must contain \(text)")
+
+        let totalAdvance = glyphs.withUnsafeBufferPointer { glyphBuffer in
+            advances.withUnsafeMutableBufferPointer { advanceBuffer in
+                CTFontGetAdvancesForGlyphs(
+                    font,
+                    .horizontal,
+                    glyphBuffer.baseAddress!,
+                    advanceBuffer.baseAddress!,
+                    glyphs.count
+                )
+            }
+        }
+
+        return (glyphs, advances, CGFloat(totalAdvance))
     }
 }
