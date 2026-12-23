@@ -1,18 +1,46 @@
 #!/usr/bin/env bash
 # Full verification for EW Clock (native SwiftUI, iOS/iPadOS + macOS). Run before every push.
-#   Dev-1:          bash -n on every shell script
-#   nomac Mac:      scripts/test.sh (xcodegen, unit tests, iOS Simulator + macOS builds) via bin/mac
+#   Dev-1:          bash -n on scripts and git hooks, node --check on asc.mjs, config invariants
+#   nomac Mac:      scripts/test.sh (xcodegen, plist lint, unit tests, iOS Simulator + macOS builds) via bin/mac
 # bin/mac starts a Mac for the run and always stops it afterwards (see bin/mac).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ -n "${BIN_MAC_SESSION:-}" ]] || exec bin/mac session -- bin/check "$@"
 
-echo "==> bash -n (shell scripts)"
-for f in bin/check bin/dev bin/deploy bin/merge bin/mac .githooks/pre-push scripts/*.sh; do bash -n "$f"; done
+if [[ $# -gt 0 ]]; then
+    echo "Usage: bin/check" >&2
+    exit 2
+fi
+
+echo "==> bash -n (shell scripts and git hooks)"
+for f in bin/check bin/dev bin/deploy bin/merge bin/mac .githooks/pre-commit .githooks/pre-push scripts/*.sh; do bash -n "$f"; done
 node --check bin/lib/asc.mjs
 
+echo "==> config and repo invariants"
+node -e '
+const fs = require("fs");
+const cfg = JSON.parse(fs.readFileSync("paseo.json", "utf8"));
+if (!cfg?.worktree?.setup) throw new Error("paseo.json missing worktree.setup");
+for (const k of ["dev", "check", "deploy", "merge"]) {
+  if (!cfg?.scripts?.[k]?.command) throw new Error("paseo.json missing scripts." + k);
+}
+'
+git check-ignore -v .paseo/engineers.json 2>/dev/null | grep -q '^\.gitignore:' \
+    || { echo "ERROR: .gitignore must ignore .paseo/ to keep Paseo state local" >&2; exit 1; }
+[[ -z "$(git ls-files .paseo)" ]] \
+    || { echo "ERROR: .paseo/ files must not be tracked in Git" >&2; exit 1; }
+[[ "$(grep -cE '^ *CURRENT_PROJECT_VERSION: *"?[0-9]+"? *$' project.yml)" -eq 1 ]] \
+    || { echo "ERROR: project.yml must define exactly one numeric CURRENT_PROJECT_VERSION" >&2; exit 1; }
+[[ "$(grep -cE '^ *MARKETING_VERSION: *"?[0-9.]+"? *$' project.yml)" -ge 1 ]] \
+    || { echo "ERROR: project.yml missing MARKETING_VERSION" >&2; exit 1; }
+[[ "$(grep -cE '^ *CFBundleShortVersionString: *\$\(MARKETING_VERSION\) *$' project.yml)" -ge 2 ]] \
+    || { echo "ERROR: project.yml must bind CFBundleShortVersionString to \$(MARKETING_VERSION) for iOS and macOS" >&2; exit 1; }
+[[ "$(grep -cE '^ *CFBundleVersion: *\$\(CURRENT_PROJECT_VERSION\) *$' project.yml)" -ge 2 ]] \
+    || { echo "ERROR: project.yml must bind CFBundleVersion to \$(CURRENT_PROJECT_VERSION) for iOS and macOS" >&2; exit 1; }
+[[ "$(grep -cE '^ *ITSAppUsesNonExemptEncryption: *false *$' project.yml)" -ge 2 ]] \
+    || { echo "ERROR: project.yml must set ITSAppUsesNonExemptEncryption: false for iOS and macOS" >&2; exit 1; }
+
 echo "==> scripts/test.sh on the nomac Mac"
-bin/mac run -- './scripts/test.sh 2>&1 | xcbeautify --quiet'
+bin/mac run -- 'mkdir -p build; if command -v xcbeautify >/dev/null 2>&1; then ./scripts/test.sh 2>&1 | tee build/check.log | xcbeautify --quiet || { echo "--- tail of build/check.log ---" >&2; tail -40 build/check.log >&2; exit 1; }; else ./scripts/test.sh; fi'
 
 echo "==> bin/check passed"
 # Stamp the checked commit so .githooks/pre-push can allow the push without rerunning the checks.

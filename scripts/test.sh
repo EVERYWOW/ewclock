@@ -10,6 +10,26 @@ source "$ROOT_DIR/scripts/local_signing.sh"
 
 "$ROOT_DIR/scripts/generate.sh"
 
+plutil -lint \
+  "$ROOT_DIR/ExportOptions-iOS.plist" \
+  "$ROOT_DIR/ExportOptions-macOS.plist" \
+  "$ROOT_DIR/ExportOptions-Upload.plist" \
+  "$ROOT_DIR/EWClock/macOS/EWClockMac.entitlements" \
+  "$ROOT_DIR/build/generated/EWClock-iOS-Info.plist" \
+  "$ROOT_DIR/build/generated/EWClock-macOS-Info.plist" \
+  "$ROOT_DIR/build/generated/EWClockTests-Info.plist" >/dev/null
+
+for plist in \
+  "$ROOT_DIR/build/generated/EWClock-iOS-Info.plist" \
+  "$ROOT_DIR/build/generated/EWClock-macOS-Info.plist"; do
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" == '$(CURRENT_PROJECT_VERSION)' ]] \
+    || { echo "ERROR: $plist CFBundleVersion must be bound to \$(CURRENT_PROJECT_VERSION)" >&2; exit 1; }
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" == '$(MARKETING_VERSION)' ]] \
+    || { echo "ERROR: $plist CFBundleShortVersionString must be bound to \$(MARKETING_VERSION)" >&2; exit 1; }
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$plist")" == 'false' ]] \
+    || { echo "ERROR: $plist ITSAppUsesNonExemptEncryption must be false" >&2; exit 1; }
+done
+
 xcodebuild \
   -project "$PROJECT" \
   -scheme EWClockTests \

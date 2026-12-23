@@ -71,6 +71,27 @@ archive_and_export() {
     PROVISIONING_PROFILE_SPECIFIER= \
     archive
 
+  local expected_build expected_version ios_info macos_info ios_build macos_build ios_version macos_version ios_bundle macos_bundle
+  expected_build="$(sed -nE 's/^ *CURRENT_PROJECT_VERSION: *"?([0-9]+)"? *$/\1/p' "$ROOT_DIR/project.yml" | head -1)"
+  expected_version="$(sed -nE 's/^ *MARKETING_VERSION: *"?([0-9.]+)"? *$/\1/p' "$ROOT_DIR/project.yml" | head -1)"
+  ios_info="$IOS_ARCHIVE/Products/Applications/EW Clock.app/Info.plist"
+  macos_info="$MACOS_ARCHIVE/Products/Applications/EW Clock.app/Contents/Info.plist"
+  [[ -f "$ios_info" && -f "$macos_info" ]] || { echo "Missing archived Info.plist (iOS: $ios_info, macOS: $macos_info)" >&2; exit 1; }
+
+  ios_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$ios_info")"
+  macos_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$macos_info")"
+  ios_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ios_info")"
+  macos_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$macos_info")"
+  ios_bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$ios_info")"
+  macos_bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$macos_info")"
+
+  if [[ "$ios_build" != "$expected_build" || "$macos_build" != "$expected_build" || \
+        "$ios_version" != "$expected_version" || "$macos_version" != "$expected_version" || \
+        "$ios_bundle" != "ch.everywow.clock" || "$macos_bundle" != "ch.everywow.clock" ]]; then
+    echo "Archive metadata mismatch: project.yml=${expected_version} (${expected_build}), iOS=${ios_bundle} ${ios_version} (${ios_build}), macOS=${macos_bundle} ${macos_version} (${macos_build})" >&2
+    exit 1
+  fi
+
   xcodebuild \
     -exportArchive \
     -archivePath "$IOS_ARCHIVE" \
