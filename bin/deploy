@@ -3,7 +3,7 @@
 # Usage: bin/deploy [--dry-run] [--if-older-than-days N] [--detach]
 #   --dry-run               check Git, secrets, nomac and App Store Connect, print the next build number; starts no Mac, changes nothing
 #   --if-older-than-days N  skip (RESULT: SKIPPED) while the newest App Store Connect build is younger than N days (weekly schedule)
-#   --detach                run in the background (setsid) and log to build/release-logs/scheduled.out; for agent runners
+#   --detach                run detached via systemd-run --user (setsid fallback), resetting build/release-logs/scheduled.out; for agent runners
 # Steps: next build = max(App Store Connect, project.yml) + 1 -> release worktree of origin/main (~/projects/apps/.release/ew-clock-release)
 #   -> one nomac Mac session (always stopped afterwards): commit "Release TestFlight build N", bin/check,
 #      scripts/testflight.sh --archive-only, upload iOS + macOS (App Store Connect API key, cloud-managed signing)
@@ -18,7 +18,9 @@ SECRETS=ASC_KEY_ID,ASC_ISSUER_ID,ASC_API_KEY_P8
 # ---- internal: the Mac part, run by bin/mac session inside the release worktree ----
 if [[ "${1:-}" == --mac-stage ]]; then
     BUILD="$2"
-    sed -i -E "s/^( *CURRENT_PROJECT_VERSION: *)[0-9]+ *$/\1$BUILD/" project.yml
+    sed -i -E "s/^( *CURRENT_PROJECT_VERSION: *)\"?[0-9]+\"? *$/\1$BUILD/" project.yml
+    grep -qE "^ *CURRENT_PROJECT_VERSION: *\"?$BUILD\"? *$" project.yml \
+        || { echo "ERROR: could not set CURRENT_PROJECT_VERSION to $BUILD in project.yml" >&2; exit 1; }
     git add project.yml
     git commit --quiet -m "Release TestFlight build $BUILD"
     ./bin/check
@@ -39,24 +41,87 @@ DRY_RUN=0 MIN_AGE="" DETACH=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) DRY_RUN=1 ;;
-        --if-older-than-days) MIN_AGE="${2:?missing day count}"; shift ;;
+        --if-older-than-days)
+            MIN_AGE="${2:?missing day count}"
+            [[ "$MIN_AGE" =~ ^[0-9]+$ ]] || { echo "ERROR: --if-older-than-days requires a non-negative integer" >&2; exit 2; }
+            shift
+            ;;
         --detach) DETACH=1 ;;
         *) echo "Usage: bin/deploy [--dry-run] [--if-older-than-days N] [--detach]" >&2; exit 2 ;;
     esac
     shift
 done
+ROOT="$PWD"
+WT="$HOME/projects/apps/.release/ew-clock-release"
+LOCK="$HOME/projects/apps/.release/ew-clock-release.lock"
+
 if [[ "$DETACH" == 1 ]]; then
-    mkdir -p build/release-logs
+    runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    unit="ew-clock-deploy"
+    mkdir -p "$(dirname "$LOCK")"
+    if ! (exec 7>"$LOCK" && flock -n 7); then
+        echo "ERROR: another bin/deploy is already running" >&2
+        exit 1
+    fi
+    unit_state="$(XDG_RUNTIME_DIR="$runtime_dir" systemctl --user is-active "${unit}.service" 2>/dev/null || true)"
+    if [[ "$unit_state" == active || "$unit_state" == activating || "$unit_state" == reloading ]]; then
+        echo "ERROR: another bin/deploy (${unit}.service) is already running" >&2
+        exit 1
+    fi
+    LOG_FILE="$ROOT/build/release-logs/scheduled.out"
+    mkdir -p "$(dirname "$LOG_FILE")"
+    printf '==> Starting detached bin/deploy (%s)\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" > "$LOG_FILE"
     args=(); [[ "$DRY_RUN" == 1 ]] && args+=(--dry-run); [[ -n "$MIN_AGE" ]] && args+=(--if-older-than-days "$MIN_AGE")
-    setsid nohup bin/deploy "${args[@]}" > build/release-logs/scheduled.out 2>&1 < /dev/null &
-    echo "Started (pid $!); follow with: tail -f $PWD/build/release-logs/scheduled.out (last line RESULT: ...)"
+    user_state="$(XDG_RUNTIME_DIR="$runtime_dir" systemctl --user is-system-running 2>/dev/null || true)"
+    if command -v systemd-run >/dev/null 2>&1 && [[ "$user_state" == running || "$user_state" == degraded ]]; then
+        env_args=(--setenv="PATH=$PATH")
+        [[ -n "${SSH_AUTH_SOCK:-}" ]] && env_args+=(--setenv="SSH_AUTH_SOCK=$SSH_AUTH_SOCK")
+        if XDG_RUNTIME_DIR="$runtime_dir" systemd-run --user --collect --quiet \
+            --unit="$unit" \
+            --working-directory="$ROOT" \
+            "${env_args[@]}" \
+            --property="StandardOutput=append:$LOG_FILE" \
+            --property="StandardError=append:$LOG_FILE" \
+            "$ROOT/bin/deploy" ${args[@]+"${args[@]}"}; then
+            echo "Started systemd user unit ${unit}.service; follow with: tail -f $LOG_FILE (last line RESULT: ...)"
+            exit 0
+        fi
+        { echo "ERROR: failed to launch systemd user unit ${unit}.service"; echo "RESULT: FAILED"; } >> "$LOG_FILE"
+        echo "ERROR: failed to launch systemd user unit ${unit}.service" >&2
+        exit 1
+    fi
+    setsid nohup "$ROOT/bin/deploy" ${args[@]+"${args[@]}"} >> "$LOG_FILE" 2>&1 < /dev/null &
+    echo "Started (pid $!); follow with: tail -f $LOG_FILE (last line RESULT: ...)"
     exit 0
 fi
 
-ROOT="$PWD"
-WT="$HOME/projects/apps/.release/ew-clock-release"
-fail() { echo "ERROR: $*" >&2; echo "RESULT: FAILED"; exit 1; }
-cleanup() { git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || true; }
+RESULT_EMITTED=0
+WORKTREE_ACTIVE=0
+emit_result() { RESULT_EMITTED=1; echo "RESULT: $1"; }
+fail() { echo "ERROR: $*" >&2; emit_result FAILED; exit 1; }
+cleanup() {
+    if [[ "$WORKTREE_ACTIVE" == 1 ]]; then
+        git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || true
+        WORKTREE_ACTIVE=0
+    fi
+}
+on_exit() {
+    local status=$?
+    trap - EXIT INT TERM HUP
+    cleanup
+    if [[ "$status" -ne 0 && "$RESULT_EMITTED" -eq 0 ]]; then
+        echo "RESULT: FAILED"
+    fi
+    exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+mkdir -p "$(dirname "$LOCK")"
+exec 7>"$LOCK"
+flock -n 7 || fail "another bin/deploy is already running"
 
 echo "==> 1. Git"
 git fetch --quiet origin main || fail "git fetch failed"
@@ -64,36 +129,45 @@ git fetch --quiet origin main || fail "git fetch failed"
     || echo "note: this checkout is not a clean main; the release builds origin/main regardless"
 
 echo "==> 2. Secrets and nomac"
-for f in asc.env "AuthKey_$(sed -n 's/^ASC_KEY_ID=//p' ~/.config/agent-secrets/apple/asc.env).p8"; do
-    [[ -r "$HOME/.config/agent-secrets/apple/$f" ]] || fail "missing ~/.config/agent-secrets/apple/$f"
-done
-nomac whoami </dev/null | sed -n 's/^Mac credit: */    nomac credit: /p'
-listed="$(nomac secrets </dev/null)"
+ASC_ENV="$HOME/.config/agent-secrets/apple/asc.env"
+[[ -r "$ASC_ENV" ]] || fail "missing $ASC_ENV"
+ASC_KEY_ID_LOCAL="$(sed -nE 's/^ASC_KEY_ID=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' "$ASC_ENV" | head -1)"
+[[ -n "$ASC_KEY_ID_LOCAL" ]] || fail "ASC_KEY_ID missing in $ASC_ENV"
+[[ -r "$HOME/.config/agent-secrets/apple/AuthKey_${ASC_KEY_ID_LOCAL}.p8" ]] \
+    || fail "missing App Store Connect API key (.p8) in ~/.config/agent-secrets/apple/"
+nomac_info="$(nomac whoami </dev/null)" || fail "nomac whoami failed"
+printf '%s\n' "$nomac_info" | sed -n 's/^Mac credit: */    nomac credit: /p'
+listed="$(nomac secrets </dev/null)" || fail "nomac secrets failed"
 for s in ${SECRETS//,/ }; do [[ "$listed" == *"$s "* ]] || fail "nomac secret $s is missing (see ~/.config/agent-secrets/README.md)"; done
 
 echo "==> 3. App Store Connect"
-read -r ASC_MAX NEWEST < <(bin/lib/asc.mjs latest "$APP_ID") || fail "could not read builds from App Store Connect"
+asc_latest="$(bin/lib/asc.mjs latest "$APP_ID")" || fail "could not read builds from App Store Connect"
+read -r ASC_MAX NEWEST <<<"$asc_latest"
+[[ "$ASC_MAX" =~ ^[0-9]+$ && "$NEWEST" =~ ^[0-9]+$ ]] || fail "unexpected App Store Connect latest response"
 AGE=$(( ($(date +%s) - NEWEST) / 86400 ))
 echo "    highest build $ASC_MAX, newest upload $(date -d "@$NEWEST" '+%Y-%m-%d %H:%M') ($AGE days ago)"
 if [[ -n "$MIN_AGE" ]] && (( AGE < MIN_AGE )); then
     echo "Newest build is $AGE days old; the next release is due after $MIN_AGE days."
-    echo "RESULT: SKIPPED"; exit 0
+    emit_result SKIPPED; exit 0
 fi
-REPO_BUILD="$(git show origin/main:project.yml | sed -nE 's/^ *CURRENT_PROJECT_VERSION: *([0-9]+) *$/\1/p')"
+REPO_BUILD="$(git show origin/main:project.yml | sed -nE 's/^ *CURRENT_PROJECT_VERSION: *"?([0-9]+)"? *$/\1/p' | head -1)"
+[[ "$REPO_BUILD" =~ ^[0-9]+$ ]] || fail "could not read numeric CURRENT_PROJECT_VERSION from origin/main:project.yml"
 VERSION="$(git show origin/main:project.yml | sed -nE 's/^ *MARKETING_VERSION: *"?([0-9.]+)"? *$/\1/p' | head -1)"
+[[ -n "$VERSION" ]] || fail "could not read MARKETING_VERSION from origin/main:project.yml"
 BUILD=$(( (ASC_MAX > REPO_BUILD ? ASC_MAX : REPO_BUILD) + 1 ))
 echo "    next: version $VERSION build $BUILD from origin/main $(git rev-parse --short origin/main)"
 
 if [[ "$DRY_RUN" == 1 ]]; then
     echo "Dry run: would build, upload and publish version $VERSION build $BUILD to EVERYWOW Internal; nothing changed, no Mac started."
-    echo "RESULT: DRY-RUN"; exit 0
+    emit_result DRY-RUN; exit 0
 fi
 
 echo "==> 4. Release worktree"
-cleanup; git worktree prune
+git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || true
+git worktree prune
 mkdir -p "$(dirname "$WT")"
+WORKTREE_ACTIVE=1
 git worktree add --quiet --detach "$WT" origin/main || fail "could not create $WT"
-trap cleanup EXIT
 
 echo "==> 5. Build, check and upload on a nomac Mac"
 (cd "$WT" && bin/mac session -- bin/deploy --mac-stage "$BUILD") || fail "Mac stage failed (the Mac has been stopped)"
@@ -105,4 +179,4 @@ echo "==> 7. Pushing the build-number commit"
 git -C "$WT" push --quiet origin HEAD:main || fail "build $BUILD is on TestFlight, but pushing the bump commit failed (main moved?); bump CURRENT_PROJECT_VERSION to $BUILD on a branch and bin/merge it"
 if [[ "$(git branch --show-current)" == main && -z "$(git status --porcelain)" ]]; then git pull --quiet --ff-only origin main || true; fi
 echo "Released EW Clock $VERSION build $BUILD (iOS/iPadOS + macOS) to EVERYWOW Internal."
-echo "RESULT: RELEASED"
+emit_result RELEASED
